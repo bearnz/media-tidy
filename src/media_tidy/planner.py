@@ -275,6 +275,19 @@ def _is_comedian_dir(d: Path) -> bool:
             and clean_title(d.name) == d.name and not _videos([p for p in d.iterdir() if p.is_file()]))
 
 
+def _comedians(lib: Library) -> list[str]:
+    """Names of the comedian folders in Standups, longest first so 'Jo Brand' can't shadow 'Jo Brandt'."""
+    if not lib.standups.is_dir():
+        return []
+    return sorted((d.name for d in lib.standups.iterdir() if _is_comedian_dir(d)), key=len, reverse=True)
+
+
+def _comedian_in(name: str, known: list[str]) -> str | None:
+    """The known comedian whose name starts `name` as whole words ('Frankie.Boyle.Live' counts)."""
+    spaced = re.sub(r"[._]", " ", name)
+    return next((c for c in known if re.match(re.escape(c) + r"(?![\w'])", spaced, re.I)), None)
+
+
 def _routine_name(item: Path, main: Path, comedian: str | None, known: list[str]):
     """-> (comedian, 'Comedian - Show (Year)', note) or None when there's no show title to be had."""
     parsed = parse_movie(item.name) or parse_movie(main.name)
@@ -290,7 +303,7 @@ def _routine_name(item: Path, main: Path, comedian: str | None, known: list[str]
     elif " - " in title:
         comedian, title = title.split(" - ", 1)
     else:
-        comedian = next((c for c in known if title.lower().startswith(c.lower() + " ")), None)
+        comedian = _comedian_in(title, known)
         if comedian:
             title = title[len(comedian):]
         else:   # most comedians have two-word names; the plan flags it so you can fix the split
@@ -321,18 +334,29 @@ def plan_routine(lib: Library, plan: Plan, item: Path, comedian: str | None, kno
     _file_into(lib, plan, item, lib.root, files, vids, main, lib.standups / comedian / name, note, keep_images=True)
 
 
-def plan_standups(lib: Library, plan: Plan):
+def plan_standup_from_movies(lib: Library, plan: Plan, item: Path, comedian: str, known: list[str]):
+    """A special filed under Movies. A tidy movie folder keeps its name (and any Plex match or {tmdb-} tag);
+    a release-style one is named like any other special."""
+    if not (item.is_dir() and _movie_folder_ok(item)):
+        plan_routine(lib, plan, item, comedian, known)
+        return
+    files = _item_files(item)
+    found = _main_video(plan, files)
+    if found:
+        vids, main = found
+        _file_into(lib, plan, item, lib.root, files, vids, main, lib.standups / comedian / item.name,
+                   "standup moved from Movies", keep_images=True)
+
+
+def plan_standups(lib: Library, plan: Plan, known: list[str]):
     if not lib.standups.is_dir():
         return
-    items = sorted(lib.standups.iterdir())
-    comedians = [d for d in items if _is_comedian_dir(d)]
-    known = sorted((d.name for d in comedians), key=len, reverse=True)
-    for item in items:
-        if item not in comedians:
+    for item in sorted(lib.standups.iterdir()):
+        if item.name not in known:
             plan_routine(lib, plan, item, None, known)
             continue
         for sub in sorted(item.iterdir()):
-            if not (sub.is_dir() and sub.name.startswith(item.name + " - ") and _files_named_for(sub, keep_images=True)):
+            if not (sub.is_dir() and _comedian_in(sub.name, [item.name]) and _files_named_for(sub, keep_images=True)):
                 plan_routine(lib, plan, sub, item.name, known)
 
 
@@ -342,11 +366,15 @@ def build_plan(lib: Library) -> Plan:
     plan = Plan()
     tv = _TV(lib, plan)
     tv.scan_library()
+    comedians = _comedians(lib)
     if lib.movies.is_dir():
         for item in sorted(lib.movies.iterdir()):
-            if not (item.is_dir() and _movie_folder_ok(item)):
+            comedian = _comedian_in(item.name, comedians)
+            if comedian:
+                plan_standup_from_movies(lib, plan, item, comedian, comedians)
+            elif not (item.is_dir() and _movie_folder_ok(item)):
                 plan_movie(lib, plan, item, lib.root)
-    plan_standups(lib, plan)
+    plan_standups(lib, plan, comedians)
     if lib.incoming.is_dir():
         for item in sorted(lib.incoming.iterdir()):
             files = [Path(dp) / n for dp, _, fns in os.walk(item) for n in fns] if item.is_dir() else [item]

@@ -147,3 +147,33 @@ def test_standup_name_too_short_to_split_is_left(lib):
     put(lib.standups / "Live 2019.mkv")
     plan = build_plan(lib)
     assert plan.actions == [] and "comedian" in plan.rows[0].note
+
+
+def test_standup_in_movies_moves_to_its_comedian_keeping_its_name(lib):
+    (lib.standups / "Frankie Boyle").mkdir(parents=True)          # an empty comedian folder claims his specials
+    name = "Frankie Boyle Live - Excited for You to See and Hate This (2020)"
+    put(lib.movies / name / f"{name}.mkv")
+    put(lib.movies / "Chef (2014)" / "Chef (2014).mp4")
+    plan = build_plan(lib)
+    [row] = plan.actions
+    assert str(row.dst.relative_to(lib.root)) == rf"Standups\Frankie Boyle\{name}\{name}.mkv"
+    assert row.note == "standup moved from Movies"
+    put(row.dst)                                                    # once there, it's tidy
+    row.src.unlink()
+    (lib.movies / name).rmdir()
+    assert build_plan(lib).actions == []
+
+
+def test_release_style_standup_in_movies_is_renamed(lib):
+    (lib.standups / "Frankie Boyle").mkdir(parents=True)
+    put(lib.movies / "Frankie.Boyle.Hurt.Like.Youve.Never.Been.Loved.2010.DVDRip.XviD.avi")
+    [row] = build_plan(lib).actions
+    assert str(row.dst.relative_to(lib.root)) == \
+        r"Standups\Frankie Boyle\Frankie Boyle - Hurt Like Youve Never Been Loved (2010)\Frankie Boyle - Hurt Like Youve Never Been Loved (2010).avi"
+
+
+def test_movie_is_not_claimed_without_a_comedian_folder_or_by_a_longer_name(lib):
+    (lib.standups / "Frankie Boyle").mkdir(parents=True)
+    put(lib.movies / "Frankie Boyles Day Out (2020)" / "Frankie Boyles Day Out (2020).mkv")
+    put(lib.movies / "Dara O Briain Live (2012)" / "Dara O Briain Live (2012).mkv")
+    assert build_plan(lib).actions == []
