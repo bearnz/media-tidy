@@ -1,6 +1,6 @@
 # media-tidy
 
-Tidies Plex media under N:\.plex into TV/Movies/Standups naming conventions, with dry-run plans, quarantine and undo.
+Tidies Jellyfin media under N:\.plex into TV/Movies/Standups naming conventions, with dry-run plans, quarantine and undo.
 
 ## Running
 

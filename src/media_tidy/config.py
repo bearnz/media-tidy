@@ -1,9 +1,11 @@
 """Where everything lives under the library root."""
 
+import os
 from dataclasses import dataclass
 from pathlib import Path
 
-DEFAULT_ROOT = Path(r"N:\.plex")
+# Set MEDIA_TIDY_ROOT to the library's new name after renaming the folder; --root still overrides it.
+DEFAULT_ROOT = Path(os.environ.get("MEDIA_TIDY_ROOT", r"N:\.plex"))
 
 
 @dataclass(frozen=True)
@@ -20,7 +22,7 @@ class Library:
 
     @property
     def standups(self) -> Path:
-        """Stand-up specials, grouped by comedian; a Plex Movies-type library."""
+        """Stand-up specials, grouped by comedian; a Movies-type library."""
         return self.root / "Standups"
 
     @property

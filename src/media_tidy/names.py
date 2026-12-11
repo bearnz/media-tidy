@@ -5,7 +5,7 @@ import re
 
 VIDEO = {".mkv", ".mp4", ".avi", ".wmv", ".m4v"}
 SUBS = {".srt", ".idx", ".sub"}
-# Plex's extras folder names (show level, or inside a season), plus our own catch-alls.
+# Extras folder names Jellyfin (and Plex) recognise, show level or inside a season, plus our own catch-alls.
 EXTRA_DIRS = {"behind the scenes", "deleted scenes", "featurettes", "interviews", "scenes",
               "shorts", "trailers", "other", "extras"}
 JUNK_DIRS = {"screens", "sample"}
@@ -141,10 +141,28 @@ def parse_movie(name: str):
 
 
 MOVIE_NAME = re.compile(r"^.+ \((19|20)\d\d\)( \{[a-z]+-[^}]+\})*$")
+EDITION_TAG = re.compile(r" \{edition-([^}]+)\}")    # Plex's edition tag: Jellyfin shows each tagged folder as a separate film
 
 
-def movie_target_name(title: str, year: int, edition: str | None = None) -> str:
-    return f"{title} ({year})" + (f" {{edition-{edition}}}" if edition else "")
+def movie_names(title: str, year: int, edition: str | None = None) -> tuple[str, str]:
+    """-> (folder, file stem). Jellyfin keeps editions as versions in one folder: 'Title (Year) - Extended.mkv'."""
+    folder = f"{title} ({year})"
+    return folder, f"{folder} - {edition}" if edition else folder
+
+
+def split_edition(folder_name: str) -> tuple[str, str]:
+    """A tidy folder name, maybe Plex-tagged -> (folder, file stem) in Jellyfin's version layout."""
+    m = EDITION_TAG.search(folder_name)
+    if not m:
+        return folder_name, folder_name
+    folder = EDITION_TAG.sub("", folder_name)
+    return folder, f"{folder} - {m[1]}"
+
+
+def is_metadata_nfo(path) -> bool:
+    """A Kodi/Jellyfin-style XML .nfo (metadata to keep), not a scene release's text .nfo (junk)."""
+    with open(path, "rb") as f:
+        return f.read(64).lstrip(b"\xef\xbb\xbf \t\r\n").startswith(b"<")
 
 
 LANG = {"english": "en", "eng": "en", "spanish": "es", "spa": "es", "french": "fr", "fre": "fr", "fra": "fr",

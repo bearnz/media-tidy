@@ -1,4 +1,4 @@
-"""Tidy Plex media under a library root (default N:\\.plex)."""
+"""Tidy Jellyfin media under a library root (default N:\\.plex, or MEDIA_TIDY_ROOT)."""
 
 from media_tidy.cli import main
 
