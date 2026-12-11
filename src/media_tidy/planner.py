@@ -14,7 +14,7 @@ from pathlib import Path
 from media_tidy import probe
 from media_tidy.config import Library
 from media_tidy.names import (EDITION_TAG, EXTRA_DIRS, JUNK_DIRS, JUNK_FILE, MOVIE_NAME, SUBS, VIDEO, clean_title,
-                              folder_season, is_ad_sub, is_metadata_nfo, movie_names, parse_code, parse_movie, show_key,
+                              folder_season, is_ad_sub, movie_names, nfo_hints, parse_code, parse_movie, show_key,
                               show_name_from_release, split_edition, sub_lang)
 
 
@@ -129,10 +129,7 @@ class _TV:
                     continue
                 fs = folder_season(rel.parts)
                 for f in map(lambda n: Path(dp) / n, fns):
-                    if f.suffix.lower() == ".nfo" and is_metadata_nfo(f):
-                        if parse_code(f.name):          # tvshow.nfo / season.nfo stay put
-                            self.subs.append((f, show_dir))
-                    elif JUNK_FILE.search(f.name) or any(p in JUNK_DIRS for p in parts):
+                    if JUNK_FILE.search(f.name) or any(p in JUNK_DIRS for p in parts):
                         self.plan.quarantine(self.lib, f, self.lib.root, "junk")
                     elif f.suffix.lower() in VIDEO:
                         if not self.add_episode(f, show_dir, fs) and fs is None:
@@ -182,7 +179,7 @@ class _TV:
             else:
                 dst = Path(f"{base}{f.suffix.lower()}")     # not with_suffix: 'Vol. 2' would lose its '. 2'
             if not _same(f, dst):
-                self.plan.move(f, dst, "metadata" if f.suffix.lower() == ".nfo" else "subtitle")
+                self.plan.move(f, dst, "subtitle")
 
 
 # ---------------------------------------------------------------- Movies
@@ -191,9 +188,8 @@ IMAGES = {".jpg", ".jpeg", ".png"}
 
 
 def _named_for(p: Path, d: Path, keep_images=False) -> bool:
-    """p belongs in folder d as named: 'D.ext', a version 'D - Extended.ext', movie.nfo, or (when kept) any image."""
-    return (p.name.startswith((d.name + ".", d.name + " - ")) or p.name.lower() == "movie.nfo"
-            or (keep_images and p.suffix.lower() in IMAGES))
+    """p belongs in folder d as named: 'D.ext', a version 'D - Extended.ext', or (when kept) any image."""
+    return p.name.startswith((d.name + ".", d.name + " - ")) or (keep_images and p.suffix.lower() in IMAGES)
 
 
 def _files_named_for(d: Path, keep_images=False) -> bool:
@@ -218,6 +214,16 @@ def _main_video(plan: Plan, files):
     return vids, max(vids, key=lambda p: p.stat().st_size)
 
 
+def _bare_title(item: Path) -> str:
+    """Title from a release name that has no year: everything before the release tags."""
+    raw = item.name if item.is_dir() else item.stem
+    return clean_title(raw, all_lower=raw == raw.lower())
+
+
+def _hint_notes(hints, year_used: bool) -> list[str]:
+    return ((["year from its .nfo - check"] if year_used else []) + (["id from its .nfo"] if hints.tag else []))
+
+
 def plan_movie(lib: Library, plan: Plan, item: Path, base: Path):
     """Sort one movie (a folder or a loose file) into Movies/Title (Year)/Title (Year)[ - Edition].ext."""
     files = _item_files(item)
@@ -225,20 +231,28 @@ def plan_movie(lib: Library, plan: Plan, item: Path, base: Path):
     if not found:
         return
     vids, main = found
+    notes = ["movie"]
     if item.is_dir() and MOVIE_NAME.match(item.name):
         folder, stem = split_edition(item.name)
     else:
+        hints = nfo_hints(f for f in files if f.suffix.lower() == ".nfo")
         parsed = parse_movie(item.name) or parse_movie(main.name)
+        year_from_nfo = not parsed and bool(hints.year and _bare_title(item))
+        if year_from_nfo:
+            parsed = (_bare_title(item), hints.year, None)
         if not parsed:
             plan.leave(item, "can't find a title and year - rename it, or edit the plan")
             return
-        folder, stem = movie_names(*parsed)
-    _file_into(lib, plan, item, base, files, vids, main, lib.movies / folder, stem=stem)
+        folder, stem = movie_names(*parsed, tag=hints.tag)
+        notes += _hint_notes(hints, year_from_nfo)
+        if hints.standup:
+            notes.append("its .nfo says stand-up - make a comedian folder in Standups to move it there")
+    _file_into(lib, plan, item, base, files, vids, main, lib.movies / folder, "; ".join(notes), stem=stem)
 
 
 def _file_into(lib, plan, item, base, files, vids, main, dst_dir: Path, note="movie", keep_images=False, stem=None):
-    """Move one release into dst_dir as <stem>.ext (stem defaults to the folder name), with its subtitles and
-    metadata .nfo; junk and samples to quarantine. Other versions already in dst_dir are left alone."""
+    """Move one release into dst_dir as <stem>.ext (stem defaults to the folder name), with its subtitles;
+    junk (.nfo included) and samples to quarantine. Other versions already in dst_dir are left alone."""
     name = stem or dst_dir.name
     existing = ([v for v in _videos(list(dst_dir.iterdir())) if v.stem.lower() == name.lower()]
                 if dst_dir.is_dir() and not _same(dst_dir, item) else [])
@@ -260,8 +274,6 @@ def _file_into(lib, plan, item, base, files, vids, main, dst_dir: Path, note="mo
             continue
         elif keep_images and ext in IMAGES and not JUNK_FILE.search(f.name):
             dst = dst_dir / f.name           # artwork you added (poster.jpg etc.) travels with the video
-        elif ext == ".nfo" and is_metadata_nfo(f):     # Jellyfin reads movie.nfo or <video name>.nfo
-            dst = dst_dir / ("movie.nfo" if f.name.lower() == "movie.nfo" else f"{name}.nfo")
         elif JUNK_FILE.search(f.name) or ext in {".txt", ".nfo", ".jpg", ".png"} or (ext == ".srt" and is_ad_sub(f)):
             plan.quarantine(lib, f, base, "junk")
             continue
@@ -275,7 +287,7 @@ def _file_into(lib, plan, item, base, files, vids, main, dst_dir: Path, note="mo
             plan.leave(f, "unrecognised file")
             continue
         if not (_same(f, dst) and f.name == dst.name):
-            plan.move(f, dst, note if f == main else {".nfo": "metadata"}.get(ext, "image" if ext in IMAGES else "subtitle"))
+            plan.move(f, dst, note if f == main else "image" if ext in IMAGES else "subtitle")
 
 
 # ---------------------------------------------------------------- Standups
@@ -299,15 +311,15 @@ def _comedian_in(name: str, known: list[str]) -> str | None:
     return next((c for c in known if re.match(re.escape(c) + r"(?![\w'])", spaced, re.I)), None)
 
 
-def _routine_name(item: Path, main: Path, comedian: str | None, known: list[str]):
-    """-> (comedian, 'Comedian - Show (Year)', note) or None when there's no show title to be had."""
+def _routine_name(item: Path, main: Path, comedian: str | None, known: list[str], hints=None):
+    """-> (comedian, 'Comedian - Show (Year) {tag}', note) or None when there's no show title to be had."""
+    hints = hints or nfo_hints([])
     parsed = parse_movie(item.name) or parse_movie(main.name)
     if parsed:
         title, year = parsed[0], parsed[1]
     else:
-        raw = item.name if item.is_dir() else item.stem
-        title, year = clean_title(raw, all_lower=raw == raw.lower()), None
-    notes = []
+        title, year = _bare_title(item), hints.year
+    notes = _hint_notes(hints, year_used=not parsed and year is not None)
     if comedian:
         if re.match(re.escape(comedian) + r"\b", title, re.I):
             title = title[len(comedian):]
@@ -326,7 +338,7 @@ def _routine_name(item: Path, main: Path, comedian: str | None, known: list[str]
         return None
     if year is None:
         notes.append("no year - add one if you know it")
-    name = f"{comedian} - {title}" + (f" ({year})" if year else "")
+    name = f"{comedian} - {title}" + (f" ({year})" if year else "") + (f" {hints.tag}" if hints.tag else "")
     return comedian, name, "; ".join(["standup"] + notes)
 
 
@@ -337,7 +349,7 @@ def plan_routine(lib: Library, plan: Plan, item: Path, comedian: str | None, kno
     if not found:
         return
     vids, main = found
-    named = _routine_name(item, main, comedian, known)
+    named = _routine_name(item, main, comedian, known, nfo_hints(f for f in files if f.suffix.lower() == ".nfo"))
     if not named:
         plan.leave(item, "can't tell the comedian from the show title - rename it, or edit the plan")
         return

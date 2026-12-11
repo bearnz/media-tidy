@@ -14,8 +14,8 @@ Tidies Jellyfin media under N:\.plex into TV/Movies/Standups naming conventions,
 Along the way:
 
 - Subtitles move next to their video as `.en.srt` (`.en.2.srt` for extra tracks, `.en.forced.srt` for short partial tracks).
-- Release junk (`RARBG.txt`, screenshots, scene `.nfo` text files, samples, advert subtitles) goes to `_quarantine\junk\`.
-- Metadata `.nfo` files (XML, as Jellyfin reads them) are kept: `movie.nfo` and `tvshow.nfo` stay as they are, and a `<video name>.nfo` is renamed along with its video. Jellyfin prefers local metadata to online lookups, so an `.nfo` with a title, year and plot is the way to describe a special that has no online match.
+- Release junk (`RARBG.txt`, screenshots, `.nfo`, samples, advert subtitles) goes to `_quarantine\junk\`.
+- Before a movie's or special's `.nfo` goes, it is read for three facts: a labelled year (`Year`, `Retail date`, `Air date`, `Recorded`; never `Release date`, which is when the rip came out), a TMDB or IMDb title link (added to the folder name as `{tmdb-...}` or `{imdb-tt...}`, which Jellyfin uses to match), and a `Stand Up` genre (flagged on a Movies row). The year is used only when the name has none, and every fact taken is noted on the plan row. An `.nfo` is untrusted text: it is read as bytes, never run or parsed as markup, and only digits and `tt` ids can come out of it.
 - Duplicates keep the higher resolution (read from the file header), or the newer file on a tie; the loser goes to `_quarantine\_duplicates\`.
 - Nothing is ever deleted, and nothing overwrites an existing file.
 

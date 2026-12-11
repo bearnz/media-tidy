@@ -1,11 +1,13 @@
-"""Jellyfin conventions: editions as versions in one folder, metadata .nfo files kept."""
+"""Jellyfin conventions: editions as versions in one folder; .nfo files read for hints, then junked."""
 
 from conftest import mkv_bytes, put
 
 from media_tidy.planner import build_plan
 
-NFO = b'<?xml version="1.0" encoding="utf-8"?>\n<movie><title>Going Out Live</title><year>2010</year></movie>\n'
-SCENE_NFO = b"  ___  HAGGiS presents  ___\r\nRelease: Lee.Mack.Going.Out.Live\r\n"
+# Shaped like the real HAGGiS nfo for this release (CP437 art, labelled fields).
+SCENE_NFO = ("\u2588\u2593\u2592 HAGGiS \u2592\u2593\u2588\r\n  Retail date : 2010-11-18\r\n"
+             "  Release date : 2010-11-22\r\n  Genre : Stand Up\r\n"
+             "  http://www.imdb.com/name/nm1056947/\r\n").encode("cp437")
 
 
 def rows(plan, root):
@@ -36,7 +38,6 @@ def test_version_folder_and_tmdb_tags_are_tidy(lib):
     put(d / "Aliens (1986) - Extended.mkv")
     put(d / "Aliens (1986) - Theatrical.mkv")
     put(d / "Aliens (1986) - Extended.en.srt")
-    put(d / "movie.nfo", NFO)
     put(lib.movies / "Wallace & Gromit - A Close Shave (1996) {tmdb-532}" / "Wallace & Gromit - A Close Shave (1996) {tmdb-532}.mp4")
     assert build_plan(lib).actions == []
 
@@ -50,42 +51,50 @@ def test_duplicates_compare_within_a_version_only(lib):
     assert by_action["move"].dst.name == "Aliens (1986) - Theatrical.mkv"
 
 
-def test_metadata_nfo_follows_the_movie_and_scene_nfo_is_junk(lib):
-    rel = lib.incoming / "Chef.2014.1080p.WEB"
-    put(rel / "Chef.2014.1080p.WEB.mkv")
-    put(rel / "Chef.2014.1080p.WEB.nfo", NFO)
-    put(rel / "movie.nfo", NFO)
-    put(rel / "release.nfo", SCENE_NFO)
-    m = rows(build_plan(lib), lib.root)
-    assert ("move", r"_incoming\Chef.2014.1080p.WEB\Chef.2014.1080p.WEB.nfo", r"Movies\Chef (2014)\Chef (2014).nfo") in m
-    assert ("move", r"_incoming\Chef.2014.1080p.WEB\movie.nfo", r"Movies\Chef (2014)\movie.nfo") in m
-    assert any(a == "quarantine" and s.endswith("release.nfo") for a, s, _ in m)
-
-
-def test_tv_nfos_kept_and_episode_nfo_follows_its_episode(lib):
-    show = lib.tv / "QI"
-    put(show / "tvshow.nfo", b"<tvshow><title>QI</title></tvshow>")
-    put(show / "Series 6" / "season.nfo", b"<season/>")
-    put(show / "Series 6" / "QI.S06E03.Flotsam.and.Jetsam.XL.mkv")
-    put(show / "Series 6" / "QI.S06E03.Flotsam.and.Jetsam.XL.nfo", b"<episodedetails/>")
-    put(show / "Series 6" / "QI.S06E04.release.nfo", SCENE_NFO)
-    m = rows(build_plan(lib), lib.root)
-    assert ("move", r"TV\QI\Series 6\QI.S06E03.Flotsam.and.Jetsam.XL.nfo",
-            r"TV\QI\Series 6\QI S06E03 - Flotsam and Jetsam XL.nfo") in m
-    assert any(a == "quarantine" and s.endswith("QI.S06E04.release.nfo") for a, s, _ in m)
-    assert not any("tvshow.nfo" in s or "season.nfo" in s for _, s, _ in m)
-
-
-def test_episode_nfo_keeps_a_dot_in_the_title(lib):
+def test_episode_sidecar_keeps_a_dot_in_the_title(lib):
     put(lib.tv / "Show" / "Season 1" / "Show S01E01 - Vol. 2.mkv")
-    put(lib.tv / "Show" / "Season 1" / "Show.S01E01.nfo", b"<episodedetails/>")
+    put(lib.tv / "Show" / "Season 1" / "Show.S01E01.idx")
     [row] = build_plan(lib).actions
-    assert row.dst.name == "Show S01E01 - Vol. 2.nfo"
+    assert row.dst.name == "Show S01E01 - Vol. 2.idx"
 
 
-def test_standup_with_nfo_and_poster_is_tidy(lib):
-    d = lib.standups / "Lee Mack" / "Lee Mack - Going Out Live"
-    put(d / "Lee Mack - Going Out Live.avi")
-    put(d / "movie.nfo", NFO)
-    put(d / "poster.jpg")
-    assert build_plan(lib).actions == []
+def test_nfo_year_names_a_standup_then_the_nfo_is_quarantined(lib):
+    rel = lib.standups / "Lee.Mack.Going.Out.Live.DVDRip.XviD-HAGGiS"
+    put(rel / "lee.mack.going.out.live.dvdrip.xvid-haggis.avi")
+    put(rel / "lee.mack.going.out.live.dvdrip.xvid-haggis.nfo", SCENE_NFO)
+    plan = build_plan(lib)
+    move = next(r for r in plan.actions if r.action == "move")
+    assert move.dst.parent.name == "Lee Mack - Going Out Live (2010)"     # retail date, not the release date
+    assert "year from its .nfo" in move.note and "no year" not in move.note
+    assert any(r.action == "quarantine" and r.src.suffix == ".nfo" for r in plan.actions)
+
+
+def test_nfo_year_and_id_rescue_a_movie_and_flag_stand_up(lib):
+    rel = lib.incoming / "Some.Special.DVDRip.XviD-GRP"
+    put(rel / "Some.Special.DVDRip.XviD-GRP.avi")
+    put(rel / "grp.nfo", b"Year......: 2011\r\nGenre.....: Comedy / Stand-Up\r\nhttps://www.imdb.com/title/tt1234567/\r\n")
+    move = next(r for r in build_plan(lib).actions if r.action == "move")
+    assert str(move.dst.relative_to(lib.root)) == \
+        r"Movies\Some Special (2011) {imdb-tt1234567}\Some Special (2011) {imdb-tt1234567}.avi"
+    assert "stand-up" in move.note
+
+
+def test_release_date_alone_is_not_trusted(lib):
+    rel = lib.incoming / "Old.Special.DVDRip.XviD-GRP"
+    put(rel / "Old.Special.DVDRip.XviD-GRP.avi")
+    put(rel / "grp.nfo", b"Release date : 2019-01-01\r\n")
+    plan = build_plan(lib)
+    assert [r.action for r in plan.rows] == ["leave"]
+
+
+def test_hostile_nfo_can_only_supply_digits(lib):
+    rel = lib.incoming / "Some.Special.DVDRip.XviD-GRP"
+    put(rel / "Some.Special.DVDRip.XviD-GRP.avi")
+    put(rel / "evil.nfo", b"\x00\xff\xfe Title: ..\\..\\Windows\r\n=cmd|' /C calc'!A1\r\n<script>x</script>\r\n"
+                        b"Year: 2011 && del /q *\r\nimdb.com/title/tt1234567/../../../etc\r\n"
+                        b"themoviedb.org/movie/99;rm -rf /\r\n" + b"A" * 200_000)
+    plan = build_plan(lib)
+    move = next(r for r in plan.actions if r.action == "move")
+    assert move.dst.parent.name == "Some Special (2011) {tmdb-99}"
+    assert lib.movies in move.dst.parents
+    assert all(set(r.note) <= set("abcdefghijklmnopqrstuvwxyz -;.'") for r in plan.rows)

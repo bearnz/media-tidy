@@ -2,6 +2,7 @@
 
 import os
 import re
+from dataclasses import dataclass
 
 VIDEO = {".mkv", ".mp4", ".avi", ".wmv", ".m4v"}
 SUBS = {".srt", ".idx", ".sub"}
@@ -144,9 +145,10 @@ MOVIE_NAME = re.compile(r"^.+ \((19|20)\d\d\)( \{[a-z]+-[^}]+\})*$")
 EDITION_TAG = re.compile(r" \{edition-([^}]+)\}")    # Plex's edition tag: Jellyfin shows each tagged folder as a separate film
 
 
-def movie_names(title: str, year: int, edition: str | None = None) -> tuple[str, str]:
-    """-> (folder, file stem). Jellyfin keeps editions as versions in one folder: 'Title (Year) - Extended.mkv'."""
-    folder = f"{title} ({year})"
+def movie_names(title: str, year: int, edition: str | None = None, tag: str = "") -> tuple[str, str]:
+    """-> (folder, file stem). Jellyfin keeps editions as versions in one folder: 'Title (Year) - Extended.mkv'.
+    A provider tag ('{tmdb-123}') goes on both, as Jellyfin wants for versions."""
+    folder = f"{title} ({year})" + (f" {tag}" if tag else "")
     return folder, f"{folder} - {edition}" if edition else folder
 
 
@@ -159,10 +161,37 @@ def split_edition(folder_name: str) -> tuple[str, str]:
     return folder, f"{folder} - {m[1]}"
 
 
-def is_metadata_nfo(path) -> bool:
-    """A Kodi/Jellyfin-style XML .nfo (metadata to keep), not a scene release's text .nfo (junk)."""
-    with open(path, "rb") as f:
-        return f.read(64).lstrip(b"\xef\xbb\xbf \t\r\n").startswith(b"<")
+# What a scene .nfo can tell us before it goes to quarantine. Labelled years only: an nfo's "Release date" is
+# when the release group put it out, which for an old DVD ripped later is the wrong year.
+NFO_BYTES = 64 * 1024
+NFO_YEAR = re.compile(r"\b(?:year|retail date|air ?date|recorded)\b[^\d\r\n]{0,20}((?:19[2-9]|20[0-4])\d)(?!\d)", re.I)
+NFO_TMDB = re.compile(r"themoviedb\.org/movie/(\d{1,9})(?!\d)", re.I)
+NFO_IMDB = re.compile(r"imdb\.com/title/(tt\d{7,9})(?!\d)", re.I)
+NFO_STANDUP = re.compile(r"\bgenre\b[^\r\n]{0,40}?\bstand[ -]?up\b", re.I)
+
+
+@dataclass(frozen=True)
+class NfoHints:
+    year: int | None = None
+    tag: str = ""            # '{tmdb-123}' or '{imdb-tt0123456}', which Jellyfin reads from a folder name
+    standup: bool = False
+
+
+def nfo_hints(paths) -> NfoHints:
+    """Facts from a release's .nfo files, which are untrusted text. Each is read as at most 64 KiB of bytes,
+    decoded as CP437 (scene ASCII art) and only matched against the fixed patterns above: never executed,
+    parsed as markup, or followed as a link. Only digits and 'tt' ids come out, so nothing an nfo says
+    can reach a file name or the plan's notes."""
+    year, tag, standup = None, "", False
+    for path in paths:
+        with open(path, "rb") as f:
+            text = f.read(NFO_BYTES).decode("cp437", "replace")
+        if year is None and (m := NFO_YEAR.search(text)):
+            year = int(m[1])
+        if not tag and (m := NFO_TMDB.search(text) or NFO_IMDB.search(text)):
+            tag = f"{{tmdb-{m[1]}}}" if m.re is NFO_TMDB else f"{{imdb-{m[1].lower()}}}"
+        standup = standup or bool(NFO_STANDUP.search(text))
+    return NfoHints(year, tag, standup)
 
 
 LANG = {"english": "en", "eng": "en", "spanish": "es", "spa": "es", "french": "fr", "fre": "fr", "fra": "fr",
