@@ -90,3 +90,60 @@ def test_apply_skips_rather_than_overwrites(lib):
     _, done, problems = apply_plan(lib, read_plan(lib.plan_file))
     assert done == 0 and problems and "target exists" in problems[0]
     assert (lib.movies / "Venom (2018)" / "Venom (2018).mp4").read_bytes() == b"already here"
+
+
+# ---------------------------------------------------------------- Standups
+
+def test_standup_file_gets_comedian_folder_with_guess_flagged(lib):
+    put(lib.standups / "Lee Mack Hit The Road Mack Live (2014) DVDRip x264-pong.mp4")
+    plan = build_plan(lib)
+    [row] = plan.actions
+    assert str(row.dst.relative_to(lib.root)) == \
+        r"Standups\Lee Mack\Lee Mack - Hit The Road Mack Live (2014)\Lee Mack - Hit The Road Mack Live (2014).mp4"
+    assert "comedian guessed as 'Lee Mack'" in row.note
+
+
+def test_standup_release_folder_without_year(lib):
+    rel = lib.standups / "Lee.Mack.Going.Out.Live.DVDRip.XviD-HAGGiS [NO-RAR] - [ www.torrentday.com ]"
+    put(rel / "lee.mack.going.out.live.dvdrip.xvid-haggis.avi")
+    put(rel / "Read This Guide Now.txt")
+    plan = build_plan(lib)
+    m = moves(plan, lib.root)
+    assert ("move", str((rel / "lee.mack.going.out.live.dvdrip.xvid-haggis.avi").relative_to(lib.root)),
+            r"Standups\Lee Mack\Lee Mack - Going Out Live\Lee Mack - Going Out Live.avi") in m
+    assert any(a == "quarantine" and s.endswith("Read This Guide Now.txt") for a, s, _ in m)
+    assert "no year" in next(r for r in plan.actions if r.action == "move").note
+
+
+def test_standup_known_comedian_folder_sets_the_split(lib):
+    put(lib.standups / "Dara O Briain" / "Dara O Briain - Craic Dealer (2012)" / "Dara O Briain - Craic Dealer (2012).mkv")
+    put(lib.standups / "Dara.O.Briain.So.Where.Were.We.2018.720p.WEB.mkv")
+    [row] = build_plan(lib).actions
+    assert row.dst.parent.name == "Dara O Briain - So Where Were We (2018)"
+    assert row.note == "standup"
+
+
+def test_standup_loose_file_in_comedian_folder(lib):
+    put(lib.standups / "Ed Byrne" / "Ed.Byrne.Spoiler.Alert.2015.DVDRip.mp4")
+    [row] = build_plan(lib).actions
+    assert str(row.dst.relative_to(lib.root)) == \
+        r"Standups\Ed Byrne\Ed Byrne - Spoiler Alert (2015)\Ed Byrne - Spoiler Alert (2015).mp4"
+
+
+def test_standup_artwork_travels_and_tidy_routines_plan_nothing(lib):
+    tidy = lib.standups / "Lee Mack" / "Lee Mack - Going Out Live"
+    put(tidy / "Lee Mack - Going Out Live.avi")
+    put(tidy / "poster.jpg")
+    assert build_plan(lib).actions == []
+    rel = lib.standups / "Lee.Mack.Hit.The.Road.Mack.Live.2014.DVDRip"
+    put(rel / "Lee.Mack.Hit.The.Road.Mack.Live.2014.DVDRip.mp4")
+    put(rel / "poster.jpg")
+    m = moves(build_plan(lib), lib.root)
+    assert ("move", r"Standups\Lee.Mack.Hit.The.Road.Mack.Live.2014.DVDRip\poster.jpg",
+            r"Standups\Lee Mack\Lee Mack - Hit The Road Mack Live (2014)\poster.jpg") in m
+
+
+def test_standup_name_too_short_to_split_is_left(lib):
+    put(lib.standups / "Live 2019.mkv")
+    plan = build_plan(lib)
+    assert plan.actions == [] and "comedian" in plan.rows[0].note

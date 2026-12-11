@@ -43,7 +43,7 @@ def apply_plan(lib: Library, rows: list[Row]) -> tuple[Path, int, list[str]]:
             log.flush()
             emptied.append(r.src.parent)
             done += 1
-    _prune(emptied, [lib.root, lib.tv, lib.movies, lib.incoming])
+    _prune(emptied, [lib.root, lib.tv, lib.movies, lib.standups, lib.incoming])
     return log_path, done, problems
 
 
@@ -65,6 +65,6 @@ def undo(lib: Library, log_path: Path) -> tuple[int, list[str]]:
         os.rename(dst, src)
         emptied.append(dst.parent)
         done += 1
-    _prune(emptied, [lib.root, lib.tv, lib.movies, lib.incoming, lib.quarantine])
+    _prune(emptied, [lib.root, lib.tv, lib.movies, lib.standups, lib.incoming, lib.quarantine])
     log_path.rename(log_path.with_name(log_path.name + ".undone"))
     return done, problems

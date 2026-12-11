@@ -19,6 +19,11 @@ class Library:
         return self.root / "Movies"
 
     @property
+    def standups(self) -> Path:
+        """Stand-up specials, grouped by comedian; a Plex Movies-type library."""
+        return self.root / "Standups"
+
+    @property
     def incoming(self) -> Path:
         """Drop folder for new downloads; sorted into TV or Movies."""
         return self.root / "_incoming"
