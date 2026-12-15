@@ -13,9 +13,9 @@ from pathlib import Path
 
 from media_tidy import probe
 from media_tidy.config import Library
-from media_tidy.names import (EXTRA_DIRS, JUNK_DIRS, JUNK_FILE, MOVIE_NAME, SUBS, VIDEO, clean_title, folder_season,
-                              is_ad_sub, movie_target_name, parse_code, parse_movie, show_key, show_name_from_release,
-                              sub_lang)
+from media_tidy.names import (EDITION_TAG, EXTRA_DIRS, JUNK_DIRS, JUNK_FILE, MOVIE_NAME, SUBS, VIDEO, clean_title,
+                              folder_season, is_ad_sub, movie_names, nfo_hints, parse_code, parse_movie, show_key,
+                              show_name_from_release, split_edition, sub_lang)
 
 
 @dataclass
@@ -177,38 +177,85 @@ class _TV:
                 n = counts[(base, lang)]
                 dst = Path(f"{base}.{lang}.srt" if n == 1 else f"{base}.{lang}.{n}.srt")
             else:
-                dst = base.with_suffix(f.suffix.lower())
+                dst = Path(f"{base}{f.suffix.lower()}")     # not with_suffix: 'Vol. 2' would lose its '. 2'
             if not _same(f, dst):
                 self.plan.move(f, dst, "subtitle")
 
 
 # ---------------------------------------------------------------- Movies
 
+IMAGES = {".jpg", ".jpeg", ".png"}
+
+
+def _named_for(p: Path, d: Path, keep_images=False) -> bool:
+    """p belongs in folder d as named: 'D.ext', a version 'D - Extended.ext', or (when kept) any image."""
+    return p.name.startswith((d.name + ".", d.name + " - ")) or (keep_images and p.suffix.lower() in IMAGES)
+
+
+def _files_named_for(d: Path, keep_images=False) -> bool:
+    return all(p.is_file() and _named_for(p, d, keep_images) for p in d.iterdir())
+
+
 def _movie_folder_ok(d: Path) -> bool:
-    if not MOVIE_NAME.match(d.name):
-        return False
-    return all(p.is_file() and p.name.startswith(d.name + ".") for p in d.iterdir())
+    return bool(MOVIE_NAME.match(d.name)) and not EDITION_TAG.search(d.name) and _files_named_for(d)
 
 
-def plan_movie(lib: Library, plan: Plan, item: Path, base: Path):
-    """Sort one movie (a folder or a loose file) into Movies/Title (Year)/Title (Year).ext."""
-    files = [Path(dp) / n for dp, _, fns in os.walk(item) for n in fns] if item.is_dir() else [item]
+def _item_files(item: Path):
+    return [Path(dp) / n for dp, _, fns in os.walk(item) for n in fns] if item.is_dir() else [item]
+
+
+def _main_video(plan: Plan, files):
+    """-> (videos, the biggest one), or None after leaving the files if there is no video."""
     vids = _videos(files)
     if not vids:
         for f in files:
             plan.leave(f, "no video found")
+        return None
+    return vids, max(vids, key=lambda p: p.stat().st_size)
+
+
+def _bare_title(item: Path) -> str:
+    """Title from a release name that has no year: everything before the release tags."""
+    raw = item.name if item.is_dir() else item.stem
+    return clean_title(raw, all_lower=raw == raw.lower())
+
+
+def _hint_notes(hints, year_used: bool) -> list[str]:
+    return ((["year from its .nfo - check"] if year_used else []) + (["id from its .nfo"] if hints.tag else []))
+
+
+def plan_movie(lib: Library, plan: Plan, item: Path, base: Path):
+    """Sort one movie (a folder or a loose file) into Movies/Title (Year)/Title (Year)[ - Edition].ext."""
+    files = _item_files(item)
+    found = _main_video(plan, files)
+    if not found:
         return
-    main = max(vids, key=lambda p: p.stat().st_size)
+    vids, main = found
+    notes = ["movie"]
     if item.is_dir() and MOVIE_NAME.match(item.name):
-        name = item.name
+        folder, stem = split_edition(item.name)
     else:
+        hints = nfo_hints(f for f in files if f.suffix.lower() == ".nfo")
         parsed = parse_movie(item.name) or parse_movie(main.name)
+        year_from_nfo = not parsed and bool(hints.year and _bare_title(item))
+        if year_from_nfo:
+            parsed = (_bare_title(item), hints.year, None)
         if not parsed:
             plan.leave(item, "can't find a title and year - rename it, or edit the plan")
             return
-        name = movie_target_name(*parsed)
-    dst_dir = lib.movies / name
-    existing = _videos(list(dst_dir.iterdir())) if dst_dir.is_dir() and not _same(dst_dir, item) else []
+        folder, stem = movie_names(*parsed, tag=hints.tag)
+        notes += _hint_notes(hints, year_from_nfo)
+        if hints.standup:
+            notes.append("its .nfo says stand-up - make a comedian folder in Standups to move it there")
+    _file_into(lib, plan, item, base, files, vids, main, lib.movies / folder, "; ".join(notes), stem=stem)
+
+
+def _file_into(lib, plan, item, base, files, vids, main, dst_dir: Path, note="movie", keep_images=False, stem=None):
+    """Move one release into dst_dir as <stem>.ext (stem defaults to the folder name), with its subtitles;
+    junk (.nfo included) and samples to quarantine. Other versions already in dst_dir are left alone."""
+    name = stem or dst_dir.name
+    existing = ([v for v in _videos(list(dst_dir.iterdir())) if v.stem.lower() == name.lower()]
+                if dst_dir.is_dir() and not _same(dst_dir, item) else [])
     if existing:   # already in the library: keep the better copy (resolution, then newest)
         old = existing[0]
         rank = lambda p: (probe.height(p) or 0, p.stat().st_mtime)
@@ -225,6 +272,8 @@ def plan_movie(lib: Library, plan: Plan, item: Path, base: Path):
         elif f in vids:
             plan.quarantine(lib, f, base, "extra video (sample?) - check")
             continue
+        elif keep_images and ext in IMAGES and not JUNK_FILE.search(f.name):
+            dst = dst_dir / f.name           # artwork you added (poster.jpg etc.) travels with the video
         elif JUNK_FILE.search(f.name) or ext in {".txt", ".nfo", ".jpg", ".png"} or (ext == ".srt" and is_ad_sub(f)):
             plan.quarantine(lib, f, base, "junk")
             continue
@@ -238,7 +287,100 @@ def plan_movie(lib: Library, plan: Plan, item: Path, base: Path):
             plan.leave(f, "unrecognised file")
             continue
         if not (_same(f, dst) and f.name == dst.name):
-            plan.move(f, dst, "movie" if f == main else "subtitle")
+            plan.move(f, dst, note if f == main else "image" if ext in IMAGES else "subtitle")
+
+
+# ---------------------------------------------------------------- Standups
+
+def _is_comedian_dir(d: Path) -> bool:
+    """'Lee Mack', as opposed to a release folder: a plain name and no video directly inside."""
+    return (d.is_dir() and " - " not in d.name and not re.search(r"\b(19|20)\d\d\b", d.name)
+            and clean_title(d.name) == d.name and not _videos([p for p in d.iterdir() if p.is_file()]))
+
+
+def _comedians(lib: Library) -> list[str]:
+    """Names of the comedian folders in Standups, longest first so 'Jo Brand' can't shadow 'Jo Brandt'."""
+    if not lib.standups.is_dir():
+        return []
+    return sorted((d.name for d in lib.standups.iterdir() if _is_comedian_dir(d)), key=len, reverse=True)
+
+
+def _comedian_in(name: str, known: list[str]) -> str | None:
+    """The known comedian whose name starts `name` as whole words ('Frankie.Boyle.Live' counts)."""
+    spaced = re.sub(r"[._]", " ", name)
+    return next((c for c in known if re.match(re.escape(c) + r"(?![\w'])", spaced, re.I)), None)
+
+
+def _routine_name(item: Path, main: Path, comedian: str | None, known: list[str], hints=None):
+    """-> (comedian, 'Comedian - Show (Year) {tag}', note) or None when there's no show title to be had."""
+    hints = hints or nfo_hints([])
+    parsed = parse_movie(item.name) or parse_movie(main.name)
+    if parsed:
+        title, year = parsed[0], parsed[1]
+    else:
+        title, year = _bare_title(item), hints.year
+    notes = _hint_notes(hints, year_used=not parsed and year is not None)
+    if comedian:
+        if re.match(re.escape(comedian) + r"\b", title, re.I):
+            title = title[len(comedian):]
+    elif " - " in title:
+        comedian, title = title.split(" - ", 1)
+    else:
+        comedian = _comedian_in(title, known)
+        if comedian:
+            title = title[len(comedian):]
+        else:   # most comedians have two-word names; the plan flags it so you can fix the split
+            words = title.split()
+            comedian, title = " ".join(words[:2]), " ".join(words[2:])
+            notes.append(f"comedian guessed as '{comedian}' - check")
+    title = title.strip(" -")
+    if not title or not comedian:
+        return None
+    if year is None:
+        notes.append("no year - add one if you know it")
+    name = f"{comedian} - {title}" + (f" ({year})" if year else "") + (f" {hints.tag}" if hints.tag else "")
+    return comedian, name, "; ".join(["standup"] + notes)
+
+
+def plan_routine(lib: Library, plan: Plan, item: Path, comedian: str | None, known: list[str]):
+    """Sort one stand-up special into Standups/Comedian/Comedian - Show (Year)/Comedian - Show (Year).ext."""
+    files = _item_files(item)
+    found = _main_video(plan, files)
+    if not found:
+        return
+    vids, main = found
+    named = _routine_name(item, main, comedian, known, nfo_hints(f for f in files if f.suffix.lower() == ".nfo"))
+    if not named:
+        plan.leave(item, "can't tell the comedian from the show title - rename it, or edit the plan")
+        return
+    comedian, name, note = named
+    _file_into(lib, plan, item, lib.root, files, vids, main, lib.standups / comedian / name, note, keep_images=True)
+
+
+def plan_standup_from_movies(lib: Library, plan: Plan, item: Path, comedian: str, known: list[str]):
+    """A special filed under Movies. A tidy movie folder keeps its name (and any {tmdb-} tag);
+    a release-style one is named like any other special."""
+    if not (item.is_dir() and _movie_folder_ok(item)):
+        plan_routine(lib, plan, item, comedian, known)
+        return
+    files = _item_files(item)
+    found = _main_video(plan, files)
+    if found:
+        vids, main = found
+        _file_into(lib, plan, item, lib.root, files, vids, main, lib.standups / comedian / item.name,
+                   "standup moved from Movies", keep_images=True)
+
+
+def plan_standups(lib: Library, plan: Plan, known: list[str]):
+    if not lib.standups.is_dir():
+        return
+    for item in sorted(lib.standups.iterdir()):
+        if item.name not in known:
+            plan_routine(lib, plan, item, None, known)
+            continue
+        for sub in sorted(item.iterdir()):
+            if not (sub.is_dir() and _comedian_in(sub.name, [item.name]) and _files_named_for(sub, keep_images=True)):
+                plan_routine(lib, plan, sub, item.name, known)
 
 
 # ---------------------------------------------------------------- whole plan
@@ -247,10 +389,15 @@ def build_plan(lib: Library) -> Plan:
     plan = Plan()
     tv = _TV(lib, plan)
     tv.scan_library()
+    comedians = _comedians(lib)
     if lib.movies.is_dir():
         for item in sorted(lib.movies.iterdir()):
-            if not (item.is_dir() and _movie_folder_ok(item)):
+            comedian = _comedian_in(item.name, comedians)
+            if comedian:
+                plan_standup_from_movies(lib, plan, item, comedian, comedians)
+            elif not (item.is_dir() and _movie_folder_ok(item)):
                 plan_movie(lib, plan, item, lib.root)
+    plan_standups(lib, plan, comedians)
     if lib.incoming.is_dir():
         for item in sorted(lib.incoming.iterdir()):
             files = [Path(dp) / n for dp, _, fns in os.walk(item) for n in fns] if item.is_dir() else [item]
