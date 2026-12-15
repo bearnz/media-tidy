@@ -14,8 +14,10 @@ Run with Jellyfin stopped (the phase scripts do that):
 
 import hashlib
 import json
+import shutil
 import sqlite3
 import sys
+import tempfile
 import uuid
 from pathlib import Path
 
@@ -31,12 +33,26 @@ def _under_old(path: str | None) -> bool:
     return bool(path) and (path == OLD or path.startswith(OLD + "\\"))
 
 
+def _query_copy(db: Path, sql: str) -> tuple[list[str], list[tuple]]:
+    """Run a read on a copy of db. Opening the live database, even read-only, leaves -shm/-wal files behind owned by
+    whoever ran this (Administrators), and Jellyfin's account can then no longer write to its own database."""
+    with tempfile.TemporaryDirectory() as tmp:
+        for f in (db, db.with_name(db.name + "-wal")):
+            if f.exists():
+                shutil.copy2(f, tmp)
+        con = sqlite3.connect(Path(tmp) / db.name)
+        try:
+            cur = con.execute(sql)
+            return [d[0] for d in cur.description], cur.fetchall()
+        finally:
+            con.close()
+
+
 def export(db: Path, out: Path) -> None:
-    con = sqlite3.connect(f"file:{db}?mode=ro", uri=True)
-    cur = con.execute("select u.*, b.Type as _type, b.Path as _path from UserData u join BaseItems b on b.Id = u.ItemId")
-    cols = [d[0] for d in cur.description]
+    cols, found = _query_copy(
+        db, "select u.*, b.Type as _type, b.Path as _path from UserData u join BaseItems b on b.Id = u.ItemId")
     rows, unpredictable = [], 0
-    for r in cur:
+    for r in found:
         row = dict(zip(cols, r))
         if not _under_old(row["_path"]):
             continue
